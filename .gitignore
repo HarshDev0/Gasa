@@ -1,0 +1,35 @@
+**/.env*
+!**/.env.example
+node_modules/
+__pycache__/
+.venv/
+
+frontend/dist/
+.pytest_cache/
+*.pyc
+
+# Windows-generated files
+/Microsoft/
+Thumbs.db
+Desktop.ini
+
+# Editor configuration
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Private credentials
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local databases
+*.sqlite
+*.sqlite3
+
+# Supabase local files
+supabase/.temp/
+supabase/.branches/

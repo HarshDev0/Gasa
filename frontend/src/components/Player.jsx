@@ -1,11 +1,12 @@
 import { useRef } from 'react';
-import { Play, Pause, SkipBack, SkipForward, Plus, Shuffle, Loader2, Music } from 'lucide-react';
+import { Play, Pause, SkipBack, SkipForward, Plus, Shuffle, Loader2, Music, Heart } from 'lucide-react';
 
 export default function Player({
   currentSong,
   isPlaying,
   isLoading,
-  audioUrl,
+  host,
+  error,
   progress,
   duration,
   isShuffled,
@@ -14,6 +15,7 @@ export default function Player({
   onPrev,
   onToggleShuffle,
   onSeek,
+  liked, onLike, onSave,
   compact = false,
 }) {
   const waveRef = useRef(null);
@@ -41,27 +43,14 @@ export default function Player({
   return (
     <div className={`flex flex-col ${compact ? 'gap-2' : 'gap-5'} h-full select-none`}>
 
-      {/* Album Art — desktop only */}
-      {!compact && (
-        <div className="bg-black rounded-3xl w-full aspect-square overflow-hidden shadow-2xl flex-shrink-0 relative group">
-          {currentSong?.thumbnail ? (
-            <img
-              src={currentSong.thumbnail}
-              alt="Album Art"
-              className="w-full h-full object-cover opacity-85 transition-transform duration-700 group-hover:scale-105"
-            />
-          ) : (
-            <div className="w-full h-full bg-gradient-to-br from-gray-700 to-black flex items-center justify-center">
-              <Music size={72} className="text-white/20" />
-            </div>
-          )}
-          {isLoading && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm">
-              <Loader2 size={40} className="text-white animate-spin" />
-            </div>
-          )}
+      {currentSong ? (
+        <div ref={host} className="w-full min-w-[200px] h-[200px] lg:h-auto lg:aspect-square min-h-[200px] bg-black shadow-2xl shrink-0" />
+      ) : !compact && (
+        <div className="rounded-3xl w-full aspect-square shadow-2xl shrink-0 bg-gradient-to-br from-gray-700 to-black flex items-center justify-center">
+          <Music size={72} className="text-white/20" />
         </div>
       )}
+      {error && <p role="alert" className="text-sm">{error}</p>}
 
       {/* Song Info */}
       <div className={compact ? 'flex items-center gap-3' : ''}>
@@ -85,12 +74,14 @@ export default function Player({
             <h2 className={`font-extrabold font-sans tracking-tight truncate leading-tight ${compact ? 'text-base' : 'text-2xl xl:text-3xl'}`}>
               {currentSong?.title || 'Nothing playing'}
             </h2>
-            {!compact && (
+            {currentSong && (
               <div className="flex items-center gap-1.5 flex-shrink-0">
-                <button className="bg-black text-white p-1 rounded-md hover:bg-gray-800 transition">
+                <button onClick={onSave} title="Save to playlist" className="bg-black text-white p-1 rounded-md hover:bg-gray-800 transition">
                   <Plus size={15} strokeWidth={3} />
                 </button>
-                <span className="text-base font-bold">347</span>
+                <button onClick={onLike} aria-pressed={Boolean(liked)} title={liked ? 'Unlike' : 'Like'}>
+                  <Heart size={20} fill={liked ? 'currentColor' : 'none'} />
+                </button>
               </div>
             )}
           </div>
@@ -157,7 +148,7 @@ export default function Player({
         {/* Play / Pause */}
         <button
           onClick={onTogglePlay}
-          disabled={!audioUrl && !isLoading}
+          disabled={!currentSong || isLoading}
           className={`bg-black text-white rounded-full transition-all shadow-lg ${compact ? 'p-3' : 'p-4 xl:p-5'} hover:scale-105 active:scale-95 disabled:opacity-40`}
           title={isPlaying ? 'Pause' : 'Play'}
         >
@@ -179,12 +170,6 @@ export default function Player({
           <SkipForward fill="currentColor" size={compact ? 18 : 22} />
         </button>
 
-        {/* Like — desktop only */}
-        {!compact && (
-          <button className="text-gray-400 hover:text-black transition" title="Add to liked">
-            <Plus size={20} />
-          </button>
-        )}
       </div>
     </div>
   );

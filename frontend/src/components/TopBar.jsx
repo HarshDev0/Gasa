@@ -1,7 +1,8 @@
 import { Search, UserCircle2, X, Music } from 'lucide-react';
 import { useState, useRef, useEffect, useCallback } from 'react';
 
-const API = "https://gasa-production.up.railway.app";;
+import { apiFetch } from '../api';
+import { Link } from 'react-router-dom';
 
 function useDebounce(value, delay) {
   const [debounced, setDebounced] = useState(value);
@@ -12,7 +13,7 @@ function useDebounce(value, delay) {
   return debounced;
 }
 
-export default function TopBar({ onPlaySong, setQueue }) {
+export default function TopBar({ onPlaySong, onAdd }) {
   const [query,       setQuery]       = useState('');
   const [results,     setResults]     = useState([]);
   const [isLoading,   setIsLoading]   = useState(false);
@@ -20,18 +21,24 @@ export default function TopBar({ onPlaySong, setQueue }) {
   const containerRef  = useRef(null);
   const debouncedQ    = useDebounce(query, 350);
 
+  const [error, setError] = useState('');
   // Fetch as user types
   useEffect(() => {
-    if (!debouncedQ.trim()) { setResults([]); setShowDropdown(false); return; }
+    setError('');
+    if (!debouncedQ.trim()) { setResults([]); setShowDropdown(false); setIsLoading(false); return; }
+    let live = true;
     setIsLoading(true);
-    fetch(`${API}/api/search?q=${encodeURIComponent(debouncedQ)}&limit=6`)
+    apiFetch(`/api/search?q=${encodeURIComponent(debouncedQ)}&limit=6`)
       .then(r => r.json())
       .then(d => {
+        if (!live) return;
+        if (!d.results?.length) setError('No songs found.');
         setResults(d.results || []);
         setShowDropdown(true);
       })
-      .catch(() => setResults([]))
-      .finally(() => setIsLoading(false));
+      .catch(e => { if (live) { setError(e.message); setResults([]); } })
+      .finally(() => { if (live) setIsLoading(false); });
+    return () => { live = false; };
   }, [debouncedQ]);
 
   // Close dropdown on outside click
@@ -46,13 +53,10 @@ export default function TopBar({ onPlaySong, setQueue }) {
   }, []);
 
   const handleSelect = useCallback((song) => {
-    // Add all search results to queue, starting with selected
-    const idx = results.findIndex(s => s.id === song.id);
-    onPlaySong(song, results, idx >= 0 ? idx : 0);
-    setQueue(results);
+    onPlaySong(song);
     setShowDropdown(false);
     setQuery('');
-  }, [results, onPlaySong, setQueue]);
+  }, [onPlaySong]);
 
   const clearSearch = () => { setQuery(''); setResults([]); setShowDropdown(false); };
 
@@ -90,15 +94,15 @@ export default function TopBar({ onPlaySong, setQueue }) {
           )}
         </div>
 
-        {/* Dropdown results */}
+        {error && <p role="alert" className="absolute bg-white p-2 rounded-xl">{error}</p>}
         {showDropdown && results.length > 0 && (
           <div className="absolute top-full mt-2 left-0 right-0 bg-white border-2 border-black rounded-2xl shadow-2xl overflow-hidden z-50">
             <div className="max-h-80 overflow-y-auto divide-y divide-gray-100">
               {results.map((song, i) => (
+                <div key={song.id || i} className="flex items-center">
                 <button
-                  key={song.id || i}
                   onClick={() => handleSelect(song)}
-                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-[#E4E4E4] transition text-left group"
+                  className="flex-1 min-w-0 flex items-center gap-3 px-4 py-3 hover:bg-[#E4E4E4] transition text-left group"
                 >
                   {/* Thumbnail */}
                   <div className="w-10 h-10 flex-shrink-0 bg-black rounded-lg overflow-hidden">
@@ -117,6 +121,12 @@ export default function TopBar({ onPlaySong, setQueue }) {
                     {formatDuration(song.duration)}
                   </span>
                 </button>
+                <button type="button" className="text-xl p-3" title="Add to queue"
+                  aria-label={'Add ' + song.title + ' to queue'} onClick={() => {
+                    onAdd(song);
+                    clearSearch();
+                  }}>+</button>
+                </div>
               ))}
             </div>
           </div>
@@ -124,9 +134,9 @@ export default function TopBar({ onPlaySong, setQueue }) {
       </div>
 
       {/* Profile */}
-      <button className="flex-shrink-0 ml-auto">
+      <Link to="/account" aria-label="Account" className="flex-shrink-0 ml-auto">
         <UserCircle2 size={36} className="text-black" strokeWidth={1.5} />
-      </button>
+      </Link>
     </div>
   );
 }

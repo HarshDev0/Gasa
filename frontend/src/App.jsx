@@ -1,221 +1,80 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useEffect } from 'react';
+import { useRecommendations } from './recommendations';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import Player from './components/Player';
 import Discovery from './components/Discovery';
 
-const API = "https://gasa-production.up.railway.app";;
+import useYouTube from './useYouTube';
 
-function App() {
-  // ── Single global audio element (prevents double-play bug) ──────────────
-  const audioRef = useRef(new Audio());
+import usePlaybackQueue from './usePlaybackQueue';
+import useLibrary from './useLibrary';
+import Library from './components/Library';
 
-  // ── Playback state ──────────────────────────────────────────────────────
-  const [currentSong, setCurrentSong] = useState(null);
-  const [isPlaying,   setIsPlaying]   = useState(false);
-  const [audioUrl,    setAudioUrl]    = useState(null);
-  const [isLoading,   setIsLoading]   = useState(false);
-  const [progress,    setProgress]    = useState(0);
-  const [duration,    setDuration]    = useState(0);
-
-  // ── Queue state ─────────────────────────────────────────────────────────
-  const [queue,      setQueue]      = useState([]);
-  const [isShuffled, setIsShuffled] = useState(false);
-  const shuffledQueueRef            = useRef([]);
-
-  // ── History for recommendations ─────────────────────────────────────────
-  const [history, setHistory] = useState([]);
-
-  // ── Wire up the single Audio element ───────────────────────────────────
+function App({ profile, onboarding }) {
+  const library = useLibrary(profile.id);
+  const [page, setPage] = useState('Home');
+  const [dismissed, dismiss] = useState(false);
+  const [compact, setCompact] = useState(() => window.innerWidth < 1024);
   useEffect(() => {
-    const audio = audioRef.current;
-
-    const onTimeUpdate  = () => { setProgress(audio.currentTime); setDuration(audio.duration || 0); };
-    const onMetadata    = () => setDuration(audio.duration || 0);
-    const onEnded       = () => skipNext();
-
-    audio.addEventListener('timeupdate',     onTimeUpdate);
-    audio.addEventListener('loadedmetadata', onMetadata);
-    audio.addEventListener('ended',          onEnded);
-
-    return () => {
-      audio.removeEventListener('timeupdate',     onTimeUpdate);
-      audio.removeEventListener('loadedmetadata', onMetadata);
-      audio.removeEventListener('ended',          onEnded);
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Sync play/pause state → audio element
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (isPlaying) {
-      audio.play().catch(e => console.warn('Play blocked:', e));
-    } else {
-      audio.pause();
-    }
-  }, [isPlaying]);
-
-  // ── Core play function ──────────────────────────────────────────────────
-  const playSong = useCallback(async (song, newQueue = null, idx = -1) => {
-    if (!song?.id) return;
-
-    // Stop whatever is playing right now immediately
-    const audio = audioRef.current;
-    audio.pause();
-    audio.src = '';
-    setIsPlaying(false);
-    setAudioUrl(null);
-    setProgress(0);
-    setDuration(0);
-
-    setCurrentSong(song);
-    setIsLoading(true);
-
-    if (newQueue) {
-      setQueue(newQueue);
-      shuffledQueueRef.current = [...newQueue].sort(() => Math.random() - 0.5);
-    }
-
-    setHistory(prev => [song, ...prev.filter(s => s.id !== song.id)].slice(0, 20));
-
-    try {
-      const res  = await fetch(`${API}/api/stream/${song.id}`);
-      const data = await res.json();
-      if (data?.url) {
-        // Enrich thumbnail if backend gave us a better one
-        if (data.thumbnail) {
-          setCurrentSong(prev => ({ ...prev, thumbnail: data.thumbnail }));
-        }
-        // Set src on the single global audio element and play
-        audio.src = data.url;
-        audio.load();
-        setAudioUrl(data.url);
-        audio.play()
-          .then(() => setIsPlaying(true))
-          .catch(e => { console.warn('Play error:', e); setIsPlaying(false); });
-      }
-    } catch (err) {
-      console.error('Failed to get stream url', err);
-    } finally {
-      setIsLoading(false);
-    }
+    const query = window.matchMedia('(min-width: 1024px)');
+    const update = () => setCompact(!query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
   }, []);
 
-  // ── Skip helpers ────────────────────────────────────────────────────────
-  const activeQueue = isShuffled ? shuffledQueueRef.current : queue;
+  const recommend = useRecommendations(profile.interests);
+  const player = usePlaybackQueue(library, recommend);
+  const { currentSong, playSong, editQueue, queue, position, playAt, filling,
+    queueMessage, extend, refresh, autoplay, toggleAutoplay } = player;
+  const playback = useYouTube(currentSong, player.ended, player.started, player.unavailable);
+  const queueProps = { queue, position, playAt, filling, queueMessage, extend, refresh, autoplay, toggleAutoplay };
 
-  // Use a ref for skipNext so the audio 'ended' listener always has the latest
-  const skipNextRef = useRef(null);
-
-  const skipNext = useCallback(() => {
-    if (!activeQueue.length) return;
-    const idx     = activeQueue.findIndex(s => s.id === currentSong?.id);
-    const nextIdx = (idx + 1) % activeQueue.length;
-    playSong(activeQueue[nextIdx]);
-  }, [activeQueue, currentSong, playSong]);
-
-  const skipPrev = useCallback(() => {
-    if (!activeQueue.length) return;
-    // If more than 3 seconds in, restart. Otherwise go to previous.
-    if (audioRef.current.currentTime > 3) {
-      audioRef.current.currentTime = 0;
-      return;
-    }
-    const idx     = activeQueue.findIndex(s => s.id === currentSong?.id);
-    const prevIdx = (idx - 1 + activeQueue.length) % activeQueue.length;
-    playSong(activeQueue[prevIdx]);
-  }, [activeQueue, currentSong, playSong]);
-
-  const toggleShuffle = useCallback(() => setIsShuffled(p => !p), []);
-
-  const togglePlay = useCallback(() => {
-    if (!audioUrl || isLoading) return;
-    setIsPlaying(p => !p);
-  }, [audioUrl, isLoading]);
-
-  const seekTo = useCallback((pct) => {
-    const audio = audioRef.current;
-    if (!audio || !duration) return;
-    audio.currentTime = pct * duration;
-    setProgress(pct * duration);
-  }, [duration]);
-
-  // Keep the ref in sync
-  useEffect(() => { skipNextRef.current = skipNext; }, [skipNext]);
-
-  // Patch the 'ended' listener to always call the latest skipNext
-  useEffect(() => {
-    const audio = audioRef.current;
-    const onEnded = () => skipNextRef.current?.();
-    audio.addEventListener('ended', onEnded);
-    return () => audio.removeEventListener('ended', onEnded);
-  }, []);
-
-  // ── Shared player props ─────────────────────────────────────────────────
-  const playerProps = {
-    currentSong,
-    isPlaying,
-    isLoading,
-    audioUrl,
-    progress,
-    duration,
-    isShuffled,
-    onTogglePlay:   togglePlay,
-    onNext:         skipNext,
-    onPrev:         skipPrev,
-    onToggleShuffle:toggleShuffle,
-    onSeek:         seekTo,
-  };
+  if (!player.ready) return (
+    <div className="grid h-dvh place-content-center bg-[#E4E4E4] text-center">
+      <h1 className="font-pixel text-5xl">GASA</h1>
+      {library.error ? <p role="alert">{library.error} <button className="underline" onClick={library.reload}>Retry</button></p>
+        : <p role="status">Restoring queue...</p>}
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-[#E4E4E4] font-sans overflow-hidden">
-
-      {/* ── Mobile layout (< lg) ─────────────────────────────────── */}
-      <div className="flex flex-col h-screen lg:hidden">
-        <TopBar onPlaySong={playSong} setQueue={setQueue} />
-        <div className="flex-1 overflow-y-auto px-4 pb-4">
-          <Discovery
-            onPlaySong={playSong}
-            currentSong={currentSong}
-            history={history}
-            setQueue={setQueue}
-          />
-        </div>
-        <div className="border-t-2 border-black bg-[#E4E4E4] px-4 pt-3 pb-5">
-          <Player {...playerProps} compact />
-        </div>
+    <div className="flex h-dvh bg-[#E4E4E4] font-sans overflow-hidden">
+      <div className="hidden lg:flex w-16 xl:w-20 flex-shrink-0 flex-col items-center pt-6 gap-8 border-r border-black/10">
+        <Sidebar page={page} navigate={setPage} />
       </div>
-
-      {/* ── Desktop layout (≥ lg) ────────────────────────────────── */}
-      <div className="hidden lg:flex h-screen overflow-hidden">
-        {/* Sidebar */}
-        <div className="w-16 xl:w-20 flex-shrink-0 flex flex-col items-center pt-6 gap-8 border-r border-black/10">
-          <Sidebar />
+      <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="lg:px-6 xl:px-10 lg:pt-6 lg:pb-2 flex-shrink-0">
+          <TopBar onPlaySong={playSong} onAdd={song => { player.addManual(song); setPage('Queue'); }} />
         </div>
-
-        {/* Main */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="px-6 xl:px-10 pt-6 pb-2 flex-shrink-0">
-            <TopBar onPlaySong={playSong} setQueue={setQueue} />
+        <div className="flex-1 min-h-0 flex flex-col-reverse lg:grid lg:grid-cols-12">
+          <div className="lg:col-span-4 border-t-2 border-black lg:border-t-0 lg:border-r lg:border-black/10 overflow-y-auto max-h-[75dvh] lg:max-h-none shrink-0 px-4 pt-3 pb-5 lg:px-6 xl:px-8 lg:py-4">
+            <Player {...playback} compact={compact} currentSong={currentSong}
+              isShuffled={player.isShuffled} onToggleShuffle={player.toggleShuffle}
+              liked={library.liked(currentSong?.id)}
+              onLike={() => library.data && library.like(currentSong.id)}
+              onSave={() => setPage('Playlists')}
+              onNext={player.next}
+              onPrev={() => playback.progress > 3 ? playback.onSeek(0) : player.previous()}
+            />
           </div>
-
-          <div className="flex-1 grid grid-cols-12 gap-0 overflow-hidden min-h-0">
-            {/* Player panel */}
-            <div className="col-span-4 border-r border-black/10 flex flex-col overflow-hidden">
-              <div className="flex-1 overflow-y-auto px-6 xl:px-8 py-4">
-                <Player {...playerProps} />
-              </div>
-            </div>
-
-            {/* Discovery panel */}
-            <div className="col-span-8 overflow-y-auto px-6 xl:px-10 py-4">
-              <Discovery
-                onPlaySong={playSong}
-                currentSong={currentSong}
-                history={history}
-                setQueue={setQueue}
-              />
-            </div>
+          <div className="flex-1 lg:col-span-8 overflow-y-auto px-4 pb-4 lg:px-6 xl:px-10 lg:py-4">
+            <nav className="flex gap-2 overflow-x-auto pb-4" aria-label="Music">
+              {['Home', 'My Library', 'Playlists', 'History', 'Queue'].map(name =>
+                <button key={name} onClick={() => setPage(name)} aria-pressed={page === name}
+                  className="shrink-0 rounded-full border-2 border-black px-3 py-1 text-sm font-semibold aria-pressed:bg-black aria-pressed:text-white">{name}</button>)}
+            </nav>
+            {library.error && <p role="alert" className="mb-3">{library.error} <button className="underline" onClick={library.reload}>Retry</button></p>}
+            {profile.onboarded === false && !dismissed && <div className="rounded-2xl bg-white p-4 mb-5">
+              <button className="float-right underline" onClick={() => dismiss(true)}>Later</button>
+              <h2 className="font-pixel text-3xl">Make Gasa yours</h2>
+              {onboarding}
+            </div>}
+            {page === 'Home' ? <Discovery onPlaySong={playSong} currentSong={currentSong} recommend={recommend} {...queueProps} />
+              : library.data ? <Library key={page} page={page} library={library} current={currentSong}
+                onPlay={playSong} editQueue={editQueue} {...queueProps} />
+                : !library.error && <p>Loading library…</p>}
           </div>
         </div>
       </div>

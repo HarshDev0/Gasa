@@ -1,38 +1,10 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { PlayCircle, Loader2, Music, RefreshCw } from 'lucide-react';
+import { Loader2, Music, RefreshCw } from 'lucide-react';
 
-const API = "https://gasa-production.up.railway.app";
+import { QueueRows } from './Library';
+import { apiFetch } from '../api';
 
-function SongRow({ song, onPlay, isActive }) {
-  return (
-    <button
-      onClick={() => onPlay(song)}
-      className={`w-full flex items-center gap-4 group rounded-2xl px-3 py-2 -mx-3 transition-colors
-        ${isActive ? 'bg-black/10' : 'hover:bg-black/5'}`}
-    >
-      {/* Thumb */}
-      <div className="w-14 h-14 rounded-xl bg-black overflow-hidden flex-shrink-0 shadow-sm relative">
-        {song.thumbnail
-          ? <img src={song.thumbnail} alt="" className="w-full h-full object-cover opacity-85" />
-          : <div className="w-full h-full flex items-center justify-center"><Music size={18} className="text-white/40" /></div>
-        }
-      </div>
-      {/* Text */}
-      <div className="flex-1 min-w-0 text-left">
-        <p className={`font-pixel text-sm sm:text-base leading-tight truncate ${isActive ? 'text-black font-bold' : 'text-black'}`}>
-          {song.title}
-        </p>
-        <p className="font-sans text-xs text-gray-500 font-medium truncate mt-0.5">{song.artist}</p>
-      </div>
-      {/* Play icon */}
-      <PlayCircle
-        size={28}
-        strokeWidth={1.5}
-        className={`flex-shrink-0 transition-transform ${isActive ? 'text-black scale-110' : 'text-gray-400 group-hover:text-black group-hover:scale-110'}`}
-      />
-    </button>
-  );
-}
+import { SongRow } from './SongRow';
 
 function CategoryCard({ song, onPlay, isActive }) {
   return (
@@ -53,123 +25,143 @@ function CategoryCard({ song, onPlay, isActive }) {
   );
 }
 
-export default function Discovery({ onPlaySong, currentSong, history, setQueue }) {
+export default function Discovery({ onPlaySong, currentSong, recommend, ...queueProps }) {
+  const [error, setError] = useState('');
+  const [recommendationError, setRecommendationError] = useState('');
+  const categoryRequest = useRef(0);
   const [categories,       setCategories]       = useState([]);
   const [activeCategory,   setActiveCategory]   = useState(null);
   const [categoryResults,  setCategoryResults]  = useState([]);
   const [catLoading,       setCatLoading]       = useState(false);
-  const [upNext,           setUpNext]           = useState([]);
-  const [upLoading,        setUpLoading]        = useState(false);
+  const [recommendations,           setRecommendations]           = useState([]);
+  const [loadingRecommendations,        setLoadingRecommendations]        = useState(false);
   const [featuredCards,    setFeaturedCards]    = useState([]);
-  const prevSeedRef        = useRef(null);
+  const [section, setSection] = useState('mix');
+  const [refresh, setRefresh] = useState(0);
 
   // ── Load categories list ────────────────────────────────────────────────
   useEffect(() => {
-    fetch(`${API}/api/categories`)
+    const controller = new AbortController();
+    apiFetch('/api/categories', { signal: controller.signal })
       .then(r => r.json())
       .then(d => {
         setCategories(d.categories || []);
-        // Auto-load first category
-        if (d.categories?.length) loadCategory(d.categories[0]);
       })
-      .catch(console.error);
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => controller.abort();
   }, []);
 
   const loadCategory = useCallback(async (cat) => {
+    const request = ++categoryRequest.current;
+    setError('');
     setActiveCategory(cat.id);
     setCatLoading(true);
     try {
-      const res  = await fetch(`${API}/api/category/${cat.id}?limit=8`);
+      const res  = await apiFetch(`/api/category/${cat.id}?limit=8`);
       const data = await res.json();
+      if (categoryRequest.current !== request) return;
       setCategoryResults(data.results || []);
       setFeaturedCards((data.results || []).slice(0, 4));
     } catch (e) {
-      console.error(e);
+      if (categoryRequest.current !== request) return;
+      setCategoryResults([]);
+      setFeaturedCards([]);
+      setError(e.message);
     } finally {
-      setCatLoading(false);
+      if (categoryRequest.current === request) setCatLoading(false);
     }
   }, []);
 
-  // ── Up Next — refresh when current song changes ────────────────────────
+  // Discovery stays separate from the actual queue shown above it.
   useEffect(() => {
-    if (!currentSong?.id || currentSong.id === prevSeedRef.current) return;
-    prevSeedRef.current = currentSong.id;
-
-    setUpLoading(true);
-    const params = new URLSearchParams({
-      seed_id:     currentSong.id,
-      seed_title:  currentSong.title  || '',
-      seed_artist: currentSong.artist || '',
-      limit:       '8',
-    });
-    fetch(`${API}/api/upnext?${params}`)
-      .then(r => r.json())
-      .then(d => {
-        const songs = d.results || [];
-        setUpNext(songs);
-        setQueue(songs);
+    const controller = new AbortController();
+    setRecommendationError('');
+    setLoadingRecommendations(true);
+    recommend({ section, seed: section === 'similar' ? currentSong?.id : undefined,
+      rotation: refresh, signal: controller.signal })
+      .then(rows => {
+        if (!controller.signal.aborted) setRecommendations(rows);
       })
-      .catch(console.error)
-      .finally(() => setUpLoading(false));
-  }, [currentSong?.id]);
-
-  // On initial load (no song) – fetch generic upnext
-  useEffect(() => {
-    if (currentSong) return;
-    setUpLoading(true);
-    fetch(`${API}/api/upnext?limit=8`)
-      .then(r => r.json())
-      .then(d => {
-        setUpNext(d.results || []);
-        setQueue(d.results || []);
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          setRecommendations([]);
+          setRecommendationError(error.message);
+        }
       })
-      .catch(console.error)
-      .finally(() => setUpLoading(false));
-  }, []);
-
-  const handlePlayFromCategory = useCallback((song) => {
-    onPlaySong(song, categoryResults, categoryResults.findIndex(s => s.id === song.id));
-    setQueue(categoryResults);
-  }, [categoryResults, onPlaySong, setQueue]);
-
-  const handlePlayFromUpNext = useCallback((song) => {
-    const idx = upNext.findIndex(s => s.id === song.id);
-    onPlaySong(song, upNext, idx);
-    setQueue(upNext);
-  }, [upNext, onPlaySong, setQueue]);
-
-  const refreshUpNext = () => {
-    prevSeedRef.current = null;
-    if (currentSong) {
-      // force re-trigger
-      prevSeedRef.current = null;
-      setUpLoading(true);
-      const params = new URLSearchParams({
-        seed_id:     currentSong.id,
-        seed_title:  currentSong.title  || '',
-        seed_artist: currentSong.artist || '',
-        limit:       '8',
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingRecommendations(false);
       });
-      fetch(`${API}/api/upnext?${params}`)
-        .then(r => r.json())
-        .then(d => { setUpNext(d.results || []); setQueue(d.results || []); })
-        .catch(console.error)
-        .finally(() => setUpLoading(false));
-    }
-  };
+    return () => controller.abort();
+  }, [section === 'similar' ? currentSong?.id : null, refresh, section, recommend]);
+
+  const handlePlayFromCategory = song => onPlaySong(song);
+  const playRecommendation = song => onPlaySong(song);
+  const refreshRecommendations = () => setRefresh(value => value + 1);
 
   return (
     <div className="flex flex-col gap-8 pb-4">
 
-      {/* ── Music Categories ─────────────────────────────────────────── */}
+      {currentSong && <section className="space-y-3">
+        <h2 className="font-pixel text-4xl">Up next</h2>
+        <QueueRows {...queueProps} />
+      </section>}
+      <section>
+        <div className="flex justify-between items-center mb-4">
+          <h2 className="font-pixel text-3xl sm:text-4xl lg:text-5xl">Made for You</h2>
+          <button
+            onClick={refreshRecommendations}
+            className="flex items-center gap-1.5 font-sans text-sm font-bold hover:opacity-70 transition"
+            title="Refresh recommendations"
+          >
+            <RefreshCw size={14} className={loadingRecommendations ? 'animate-spin' : ''} />
+            Refresh
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2 mb-4">
+          {Object.entries({ mix: 'Made for You', artists: 'Based on Your Artists', recent: 'Recently Enjoyed',
+            similar: 'Similar Music', discover: 'Discover Something New' }).map(([id, name]) =>
+            <button key={id} aria-pressed={section === id} className="rounded-full px-3 py-1 text-sm border-2 border-black bg-white aria-pressed:bg-black aria-pressed:text-white"
+              onClick={() => { setSection(id); setRefresh(0); }}>{name}</button>)}
+        </div>
+        <p className="mb-3 text-xs">Selected by Gasa · Videos from YouTube</p>
+        {recommendationError ? <p role="alert">{recommendationError}</p> : loadingRecommendations ? (
+          <div className="flex flex-col gap-3">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-4">
+                <div className="w-14 h-14 rounded-xl bg-black/20 animate-pulse flex-shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3 bg-black/20 rounded animate-pulse w-3/4" />
+                  <div className="h-2 bg-black/10 rounded animate-pulse w-1/2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : recommendations.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            {recommendations.map((song, i) => (
+              <SongRow
+                key={song.id || i}
+                song={song}
+                onPlay={playRecommendation}
+                isActive={currentSong?.id === song.id}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="text-gray-400 text-sm font-sans py-6 text-center">
+            {section === 'recent' ? 'Play a song to start your history.' : 'Try another interest or refresh for more songs.'}
+          </p>
+        )}
+      </section>
       <section>
         <div className="flex justify-between items-end mb-4">
           <h2 className="font-pixel text-3xl sm:text-4xl lg:text-5xl leading-[1.1]">
-            Music<br />Categories
+            Browse music
           </h2>
-          <button className="font-sans font-bold text-sm underline underline-offset-2">View All</button>
         </div>
 
+        {error && <p role="alert">{error}</p>}
         {/* Category pills */}
         <div className="flex flex-wrap gap-2 mb-5">
           {categories.map(cat => (
@@ -225,49 +217,6 @@ export default function Discovery({ onPlaySong, currentSong, history, setQueue }
         )}
       </section>
 
-      {/* ── Up Next ──────────────────────────────────────────────────── */}
-      <section>
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="font-pixel text-3xl sm:text-4xl lg:text-5xl">Up next</h2>
-          <button
-            onClick={refreshUpNext}
-            className="flex items-center gap-1.5 font-sans text-sm font-bold hover:opacity-70 transition"
-            title="Refresh recommendations"
-          >
-            <RefreshCw size={14} className={upLoading ? 'animate-spin' : ''} />
-            Refresh
-          </button>
-        </div>
-
-        {upLoading ? (
-          <div className="flex flex-col gap-3">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-xl bg-black/20 animate-pulse flex-shrink-0" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-3 bg-black/20 rounded animate-pulse w-3/4" />
-                  <div className="h-2 bg-black/10 rounded animate-pulse w-1/2" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : upNext.length > 0 ? (
-          <div className="flex flex-col gap-1">
-            {upNext.map((song, i) => (
-              <SongRow
-                key={song.id || i}
-                song={song}
-                onPlay={handlePlayFromUpNext}
-                isActive={currentSong?.id === song.id}
-              />
-            ))}
-          </div>
-        ) : (
-          <p className="text-gray-400 text-sm font-sans py-6 text-center">
-            Search or play a song to get recommendations
-          </p>
-        )}
-      </section>
     </div>
   );
 }
